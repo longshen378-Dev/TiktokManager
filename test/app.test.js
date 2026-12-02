@@ -42,6 +42,8 @@ test('fetches only a canonical destination and reports HTTP, network and challen
   await assert.rejects(fetchProfile('nopro0609', async () => { throw new Error('proxy credential must not leak'); }), error => error.code === 'NETWORK_ERROR' && !error.message.includes('credential'));
   await assert.rejects(fetchProfile('nopro0609', async () => new Response('', { status: 302, headers: { Location: 'http://localhost/' } })), error => error.code === 'HTTP_ERROR');
   await assert.rejects(fetchProfile('nopro0609', async () => new Response('x'.repeat(4_000_001))), error => error.code === 'RESPONSE_TOO_LARGE');
+  const controller=new AbortController();controller.abort();
+  await assert.rejects(fetchProfile('nopro0609',async(url,options)=>{assert.equal(options.signal.aborted,true);throw new Error('Aborted');},{signal:controller.signal}),error=>error.code==='PROFILE_CANCELLED');
 });
 test('persists accounts and snapshots across restart, retains old data on failure and cascades deletion', () => {
   const dir = mkdtempSync(join(tmpdir(), 'tiktok-store-')); const path = join(dir, 'data.sqlite');

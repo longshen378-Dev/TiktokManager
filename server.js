@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, dirname } from 'node:path';
 import { createStore } from './lib/store.js';
-import { parseUsername, fetchProfile, ProfileError } from './lib/tiktok.js';
+import { parseUsername, fetchProfile, ProfileError, hasProfileCounters } from './lib/tiktok.js';
 import { parseVideoLink, fetchVideo, discoverChannelVideos, engagementRate, summarizeVideos } from './lib/videos.js';
 import { createBrowserScanner } from './lib/browser-scanner.js';
 import { createScanManager } from './lib/scans.js';
@@ -51,6 +51,11 @@ export function createApp({ store = createStore(process.env.DATA_FILE || join(ro
   const refresh=(link,username,options)=>useBrowser?browser.video(link,username,options):videoFetcher(link,username,videoFetcher===fetchVideo?options?.fetcher:options);
   const scans=createScanManager({store,discover,refresh});
   const videoRefreshes=new Map();
+  const profileJobs=new Map(),pendingScans=new Set(),readyScans=new Set();
+  let profileSequence=0,closing=false;
+  const activeProfile=job=>job&&['queued','running'].includes(job.state.status);
+  const profileState=username=>profileJobs.get(username)?.state||null;
+  const annotatedAccount=account=>account?{...account,videoScan:scans.state(account.username),profileSync:profileState(account.username)}:null;
   let queue = Promise.resolve();
   const running = new Map();
   function queued(key, action) {
@@ -62,14 +67,55 @@ export function createApp({ store = createStore(process.env.DATA_FILE || join(ro
     return pending;
   }
   function sync(username) {
-    return queued(`profile:${username}`, async () => {
-      if (!store.get(username)) return null;
-      try { return store.success(username, await profileFetcher(username)); }
-      catch (error) {
-        const safeError = error instanceof ProfileError ? error : new ProfileError('FETCH_ERROR', 'Không thể cập nhật hồ sơ. Hãy thử lại sau.');
-        return store.failure(username, safeError);
+    if(activeProfile(profileJobs.get(username)))return profileJobs.get(username).promise;
+    const job={controller:new AbortController(),state:{id:++profileSequence,status:'queued',phase:'queued',message:'Đang xếp hàng lấy hồ sơ TikTok.',nextAt:null,scanVideosPending:pendingScans.has(username)}};
+    profileJobs.set(username,job);
+    const state=job.state;
+    const cancelled=()=>closing||job.controller.signal.aborted||!store.get(username);
+    job.promise=queued(`profile:${username}`, async () => {
+      state.status='running';state.phase='fetching';state.message='Đang lấy tên và chỉ số hồ sơ TikTok.';
+      let result;
+      try {
+        if(cancelled())throw new ProfileError('PROFILE_CANCELLED','Đã dừng cập nhật hồ sơ.');
+        const browserAllowed=typeof browser.profile==='function'&&(profileFetcher===fetchProfile||browserScanner)&&process.env.TIKTOK_PROFILE_MODE!=='http';
+        const readBrowser=async()=>{
+          state.phase='browser';state.message='Trang HTML chưa cung cấp hồ sơ. Đang mở Chrome/Edge; nếu có CAPTCHA, hãy xác minh trong cửa sổ đó.';
+          return browser.profile(username,{signal:job.controller.signal,onProgress:updates=>{
+            if(cancelled())return;const {phase,message,nextAt}=updates;Object.assign(state,{phase,message,nextAt:nextAt??null});
+          }});
+        };
+        let profile;
+        if(browserAllowed&&store.get(username).source==='browser')profile=await readBrowser();
+        else {
+          try {
+            profile=await (profileFetcher===fetchProfile?profileFetcher(username,undefined,{signal:job.controller.signal,onWait:nextAt=>Object.assign(state,{phase:'waiting',nextAt,message:'Đang nghỉ trước yêu cầu lấy hồ sơ tiếp theo.'})}):profileFetcher(username));
+            if(!hasProfileCounters(profile))throw new ProfileError('PROFILE_STATS_UNAVAILABLE','TikTok chưa cung cấp chỉ số hồ sơ.');
+          }catch(error){
+            if(cancelled())throw error;
+            if(!browserAllowed||!['ACCESS_BLOCKED','TIKTOK_CHALLENGE','PROFILE_UNAVAILABLE','PROFILE_STATS_UNAVAILABLE'].includes(error.code))throw error;
+            profile=await readBrowser();
+          }
+        }
+        if(cancelled())throw new ProfileError('PROFILE_CANCELLED','Đã dừng cập nhật hồ sơ.');
+        if(!hasProfileCounters(profile))throw new ProfileError('PROFILE_STATS_UNAVAILABLE','Trang TikTok chưa cung cấp các chỉ số hồ sơ.');
+        result=store.success(username,profile);state.status='completed';state.message='Đã lấy tên và chỉ số hồ sơ.';
+        if(pendingScans.has(username))readyScans.add(username);
       }
+      catch (error) {
+        const safeError=cancelled()?new ProfileError('PROFILE_CANCELLED','Đã dừng cập nhật hồ sơ.'):error instanceof ProfileError?error:new ProfileError('FETCH_ERROR','Không thể cập nhật hồ sơ. Hãy thử lại sau.');
+        state.status=cancelled()?'cancelled':'failed';state.message=safeError.message;state.errorCode=safeError.code;
+        if(!closing&&store.get(username))result=store.failure(username,safeError);
+      } finally {
+        state.phase=state.status;state.nextAt=null;
+        // Finish initial profiles before placing long video scans into the browser queue.
+        if(!closing&&![...profileJobs.values()].some(activeProfile))for(const name of readyScans){
+          if(store.get(name)){scans.start(name);pendingScans.delete(name);const entry=profileState(name);if(entry)entry.scanVideosPending=false;}
+          readyScans.delete(name);
+        }
+      }
+      return result;
     });
+    return job.promise;
   }
   function annotatedVideo(video) {
     const history = store.videoHistory(video.username, video.id);
@@ -118,7 +164,7 @@ export function createApp({ store = createStore(process.env.DATA_FILE || join(ro
         }
       }
       if (request.method === 'GET' && path === '/api/health') return send(200, { ok: true, accounts: store.list().length });
-      if (request.method === 'GET' && path === '/api/accounts') return send(200, { accounts: store.list().map(account=>({...account,videoScan:scans.state(account.username)})) });
+      if (request.method === 'GET' && path === '/api/accounts') return send(200, { accounts: store.list().map(annotatedAccount) });
       if (request.method === 'GET' && path === '/api/export.csv') {
         response.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="tiktok-accounts.csv"', 'Cache-Control': 'no-store' });
         return response.end(exportCsv(store.list()));
@@ -128,11 +174,13 @@ export function createApp({ store = createStore(process.env.DATA_FILE || join(ro
         if (!Array.isArray(body.links) || body.links.length < 1 || body.links.length > 50) throw new ProfileError('BAD_REQUEST', 'Nhập từ 1 đến 50 link mỗi lần.');
         const usernames = [...new Set(body.links.map(parseUsername))];
         if('scanVideos' in body&&typeof body.scanVideos!=='boolean')throw new ProfileError('BAD_REQUEST','Tùy chọn quét video cần là true hoặc false.');
+        if('refreshProfiles' in body&&typeof body.refreshProfiles!=='boolean')throw new ProfileError('BAD_REQUEST','Tùy chọn lấy hồ sơ cần là true hoặc false.');
         const newUsernames=usernames.filter(username=>!store.get(username));
-        const results = usernames.map(username => ({ account: store.add(username) }));
-        const scansStarted=body.scanVideos===true?newUsernames.map(username=>scans.start(username)):[];
-        // Persist links immediately; sync is explicit so importing many accounts never blocks the UI.
-        return send(201, { results,scansStarted });
+        usernames.forEach(username=>store.add(username));
+        if(body.scanVideos===true)for(const username of newUsernames)pendingScans.add(username);
+        const refreshesStarted=body.refreshProfiles===true||body.scanVideos===true?usernames.map(username=>{void sync(username).catch(()=>{});return username;}):[];
+        const results=usernames.map(username=>({account:annotatedAccount(store.get(username))}));
+        return send(201, { results,refreshesStarted,scansStarted:[],scansQueued:body.scanVideos===true?newUsernames:[] });
       }
       const videoMatch = path.match(/^\/api\/accounts\/([^/]+)\/videos(?:\/(scan|discover|export\.csv|\d{10,22})(?:\/(refresh|history|metrics|cancel))?)?$/);
       if (videoMatch) {
@@ -214,15 +262,19 @@ export function createApp({ store = createStore(process.env.DATA_FILE || join(ro
         }
         return send(404,{error:'Đường dẫn video không tồn tại.'});
       }
-      const match = path.match(/^\/api\/accounts\/([^/]+)(?:\/(refresh|history))?$/);
+      const match = path.match(/^\/api\/accounts\/([^/]+)(?:\/(refresh|history)(?:\/(cancel))?)?$/);
       if (match) {
         const username = parseUsername(decodeURIComponent(match[1]));
         if (!store.get(username)) return send(404, { error: 'Không tìm thấy tài khoản.' });
-        if (request.method === 'GET' && match[2] === 'history') return send(200, { history: store.history(username) });
-        if (request.method === 'POST' && match[2] === 'refresh') {
+        if (request.method === 'GET' && match[2] === 'history'&&!match[3]) return send(200, { history: store.history(username) });
+        if (request.method === 'POST' && match[2] === 'refresh'&&match[3]==='cancel') {
+          await jsonBody(request);const job=profileJobs.get(username);if(activeProfile(job)){job.controller.abort();job.state.message='Đang dừng cập nhật hồ sơ…';}
+          pendingScans.delete(username);readyScans.delete(username);if(job)job.state.scanVideosPending=false;return send(200,{account:annotatedAccount(store.get(username))});
+        }
+        if (request.method === 'POST' && match[2] === 'refresh'&&!match[3]) {
           await jsonBody(request);
           const account = await sync(username);
-          return account ? send(200, { account }) : send(404, { error: 'Tài khoản đã bị xóa.' });
+          return account ? send(200, { account:annotatedAccount(account) }) : send(404, { error: 'Tài khoản đã bị xóa.' });
         }
         if (request.method === 'PATCH' && !match[2]) {
           const body = await jsonBody(request); const changes = {};
@@ -236,10 +288,10 @@ export function createApp({ store = createStore(process.env.DATA_FILE || join(ro
             if (!['active', 'paused', 'review'].includes(body.status)) throw new ProfileError('BAD_REQUEST', 'Trạng thái không hợp lệ.');
             changes.status = body.status;
           }
-          return send(200, { account: store.edit(username, changes) });
+          return send(200, { account: annotatedAccount(store.edit(username, changes)) });
         }
         if (request.method === 'DELETE' && !match[2]) {
-          await jsonBody(request); store.remove(username); return send(200, { ok: true });
+          await jsonBody(request);profileJobs.get(username)?.controller.abort();pendingScans.delete(username);readyScans.delete(username);store.remove(username);return send(200,{ok:true});
         }
       }
       const staticFiles = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/videos.js': ['videos.js', 'text/javascript'], '/styles.css': ['styles.css', 'text/css'] };
@@ -256,8 +308,8 @@ export function createApp({ store = createStore(process.env.DATA_FILE || join(ro
     }
   });
   server.requestTimeout = 30_000;
-  server.on('close',()=>{scans.close();void browser.close().catch(()=>{});});
-  return { server, store, scans };
+  server.on('close',()=>{closing=true;for(const job of profileJobs.values())job.controller.abort();scans.close();void browser.close().catch(()=>{});});
+  return { server, store, scans, profiles:{state:profileState,done:username=>profileJobs.get(username)?.promise||Promise.resolve()} };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -7,6 +7,22 @@ const compact = value => value == null ? '—' : new Intl.NumberFormat('vi-VN', 
 const date = value => value ? new Date(value).toLocaleString('vi-VN') : 'Chưa cập nhật';
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
 let toastTimer;
+let accountsTimer,accountLoadToken=0;
+const activeProfile=account=>['queued','running'].includes(account.profileSync?.status);
+function scheduleAccountsPoll(){
+  clearTimeout(accountsTimer);
+  if(state.syncing.size||state.accounts.some(activeProfile))accountsTimer=setTimeout(()=>void loadAccounts().catch(error=>toast(error.message,true)),1500);
+}
+async function loadAccounts(){
+  const token=++accountLoadToken;
+  try{
+    const {accounts}=await api('/api/accounts');if(token!==accountLoadToken)return;
+    const previous=new Map(state.accounts.map(account=>[account.username,account]));
+    state.accounts=accounts;render();
+    const failed=accounts.filter(account=>!state.syncing.has(account.username)&&activeProfile(previous.get(account.username)||{})&&account.profileSync?.status==='failed');
+    if(failed.length)toast(`@${failed[0].username}: ${failed[0].syncError}`,true);
+  }finally{scheduleAccountsPoll();}
+}
 function toast(message, error = false) {
   $('#toast').textContent = message; $('#toast').className = error ? 'error' : ''; $('#toast').hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#toast').hidden = true, 6000);
@@ -18,6 +34,7 @@ async function api(path, options = {}) {
   return data;
 }
 function upsert(account) {
+  accountLoadToken++;
   const index = state.accounts.findIndex(item => item.username === account.username);
   if (index < 0) state.accounts.push(account); else state.accounts[index] = account;
 }
@@ -54,27 +71,31 @@ function render() {
   $('#empty h3').textContent = accounts.length ? 'Không tìm thấy tài khoản phù hợp' : 'Danh sách kênh của bạn bắt đầu ở đây';
   $('#empty p').textContent = accounts.length ? 'Thử đổi từ khóa hoặc bỏ bộ lọc.' : 'Thêm link TikTok đầu tiên để lưu thông tin, theo dõi chỉ số và quản lý công việc.';
   $('#empty-add').hidden = accounts.length > 0;
-  $('#refresh-all').disabled = !accounts.length || state.refreshingAll;
-  $('#refresh-all').textContent = state.refreshingAll ? '↻ Đang cập nhật…' : '↻ Cập nhật tất cả';
+  const profilesRunning=accounts.some(activeProfile);
+  $('#refresh-all').disabled = !accounts.length || state.refreshingAll || profilesRunning || state.syncing.size>0;
+  $('#refresh-all').textContent = state.refreshingAll||profilesRunning ? '↻ Đang cập nhật…' : '↻ Cập nhật tất cả';
   $('#account-rows').innerHTML = visible.map(account => {
-    const busy = state.syncing.has(account.username);
-    const sync = busy ? 'Đang lấy dữ liệu…' : account.syncError ? 'Chưa lấy được dữ liệu' : account.lastSuccessAt ? 'Đã đồng bộ' : 'Chưa lấy dữ liệu';
-    return `<tr><td><div class="profile-cell">${avatar(account)}<div><button class="profile-link" data-action="detail" data-user="${escape(account.username)}">${escape(account.displayName || account.username)}${account.verified ? '<span class="verified" title="Đã xác minh">✓</span>' : ''}</button><div class="username">@${escape(account.username)}</div></div></div></td><td class="num" title="${number(account.followers)}">${compact(account.followers)}</td><td class="num" title="${number(account.likes)}">${compact(account.likes)}</td><td class="num"><button class="video-entry" data-action="videos" data-user="${escape(account.username)}" aria-label="Hiệu suất video @${escape(account.username)}">${number(account.videos)} <span>Phân tích ↗</span></button></td><td><div class="group">${escape(account.group || 'Chưa phân nhóm')}</div><span class="status ${account.status}">${statuses[account.status]}</span></td><td><div class="sync-status ${account.syncError ? 'sync-error' : ''}" title="${escape(account.syncError || '')}">${sync}<span class="sync-time">${account.lastSuccessAt ? escape(date(account.lastSuccessAt)) : '—'}</span></div></td><td><div class="row-actions"><button class="icon-button" data-action="refresh" data-user="${escape(account.username)}" aria-label="Cập nhật @${escape(account.username)}" ${busy ? 'disabled' : ''}>↻</button><button class="icon-button" data-action="detail" data-user="${escape(account.username)}" aria-label="Chi tiết @${escape(account.username)}">⋯</button><button class="icon-button danger" data-action="delete" data-user="${escape(account.username)}" aria-label="Xóa @${escape(account.username)}">×</button></div></td></tr>`;
+    const busy = state.syncing.has(account.username)||activeProfile(account);
+    const progress=account.profileSync;
+    const sync = busy ? progress?.phase==='verification'?'Chờ xác minh TikTok':progress?.status==='queued'?'Đang xếp hàng…':'Đang lấy dữ liệu…' : account.syncError ? 'Chưa lấy được dữ liệu' : account.lastSuccessAt ? 'Đã đồng bộ' : 'Chưa lấy dữ liệu';
+    const reason=busy?progress?.message:account.syncError;
+    const remaining=busy&&progress?.nextAt?Math.max(0,Math.ceil((progress.nextAt-Date.now())/1000)):0;
+    return `<tr><td><div class="profile-cell">${avatar(account)}<div><button class="profile-link" data-action="detail" data-user="${escape(account.username)}">${escape(account.displayName || account.username)}${account.verified ? '<span class="verified" title="Đã xác minh">✓</span>' : ''}</button><div class="username">@${escape(account.username)}</div></div></div></td><td class="num" title="${number(account.followers)}">${compact(account.followers)}</td><td class="num" title="${number(account.likes)}">${compact(account.likes)}</td><td class="num"><button class="video-entry" data-action="videos" data-user="${escape(account.username)}" aria-label="Hiệu suất video @${escape(account.username)}">${number(account.videos)} <span>Phân tích ↗</span></button></td><td><div class="group">${escape(account.group || 'Chưa phân nhóm')}</div><span class="status ${account.status}">${statuses[account.status]}</span></td><td><div class="sync-status ${account.syncError ? 'sync-error' : ''}" title="${escape(account.syncError || '')}">${sync}${reason?`<span class="sync-message">${escape(reason)}${remaining?` Còn ${remaining} giây.`:''}</span>`:''}<span class="sync-time">${account.lastSuccessAt ? escape(date(account.lastSuccessAt)) : '—'}</span></div></td><td><div class="row-actions">${activeProfile(account)?`<button class="icon-button" data-action="cancel-refresh" data-user="${escape(account.username)}" aria-label="Dừng cập nhật @${escape(account.username)}">■</button>`:''}<button class="icon-button" data-action="refresh" data-user="${escape(account.username)}" aria-label="Cập nhật @${escape(account.username)}" ${busy ? 'disabled' : ''}>↻</button><button class="icon-button" data-action="detail" data-user="${escape(account.username)}" aria-label="Chi tiết @${escape(account.username)}">⋯</button><button class="icon-button danger" data-action="delete" data-user="${escape(account.username)}" aria-label="Xóa @${escape(account.username)}">×</button></div></td></tr>`;
   }).join('');
   document.querySelectorAll('img.avatar').forEach(img => img.addEventListener('error', () => {
     const replacement = document.createElement('span'); replacement.className = 'avatar'; replacement.textContent = '♪'; img.replaceWith(replacement);
   }, { once: true }));
 }
 async function refreshAccount(username, notify = true) {
-  if (state.syncing.has(username)) return false;
-  state.syncing.add(username); render();
+  if (state.syncing.has(username)||activeProfile(state.accounts.find(account=>account.username===username)||{})) return false;
+  state.syncing.add(username); render();scheduleAccountsPoll();
   try {
     const { account } = await api(`/api/accounts/${encodeURIComponent(username)}/refresh`, { method: 'POST', body: '{}' });
     upsert(account);
     if (notify) toast(account.syncError ? `@${username}: ${account.syncError}` : `Đã cập nhật @${username}`, Boolean(account.syncError));
     return !account.syncError;
   } catch (error) { if (notify) toast(error.message, true); return false; }
-  finally { state.syncing.delete(username); render(); }
+  finally { state.syncing.delete(username); render();scheduleAccountsPoll(); }
 }
 async function refreshMany(usernames) {
   if (state.refreshingAll) return;
@@ -82,6 +103,8 @@ async function refreshMany(usernames) {
   let success = 0;
   for (const username of usernames) {
     if (state.accounts.some(a => a.username === username) && await refreshAccount(username, false)) success++;
+    const code=state.accounts.find(account=>account.username===username)?.syncCode;
+    if(['RATE_LIMITED','BROWSER_VERIFICATION_REQUIRED','BROWSER_TLS_ERROR','BROWSER_NETWORK_ERROR','PROFILE_CANCELLED'].includes(code))break;
   }
   state.refreshingAll = false; render();
   toast(`Cập nhật thành công ${success}/${usernames.length} tài khoản. ${success < usernames.length ? 'Xem chi tiết các tài khoản chưa lấy được dữ liệu.' : ''}`, success < usernames.length);
@@ -90,11 +113,12 @@ $('#add-form').addEventListener('submit', async event => {
   event.preventDefault(); const links = $('#links').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   $('#add-button').disabled = true;
   try {
-    const { results,scansStarted } = await api('/api/accounts', { method: 'POST', body: JSON.stringify({ links,scanVideos:$('#auto-scan').checked }) });
+    const { results,refreshesStarted,scansQueued } = await api('/api/accounts', { method: 'POST', body: JSON.stringify({ links,refreshProfiles:true,scanVideos:$('#auto-scan').checked }) });
     results.forEach(({ account }) => upsert(account)); $('#links').value = ''; render();
-    toast(`Đã lưu ${results.length} tài khoản.${scansStarted?.length?' Quét video đã chạy nền; bấm Phân tích để xem tiến độ.':''}`);
+    toast(`Đã lưu ${results.length} tài khoản. Đang lấy hồ sơ${scansQueued?.length?' trước khi quét video':''}; tiến độ hiện trong bảng bên dưới.`);
     const usernames = results.map(r => r.account.username);
-    if (!state.refreshingAll) void refreshMany(usernames); else toast('Đã lưu tài khoản. Bấm cập nhật sau khi lượt hiện tại hoàn tất.');
+    if(refreshesStarted?.length){scheduleAccountsPoll();void loadAccounts().catch(error=>toast(error.message,true));}
+    else if (!state.refreshingAll) void refreshMany(usernames); else toast('Đã lưu tài khoản. Bấm cập nhật sau khi lượt hiện tại hoàn tất.');
   } catch (error) { toast(error.message, true); }
   finally { $('#add-button').disabled = false; }
 });
@@ -105,12 +129,16 @@ $('#account-rows').addEventListener('click', async event => {
   const button = event.target.closest('button[data-action]'); if (!button) return;
   const username = button.dataset.user;
   if (button.dataset.action === 'refresh') return void refreshAccount(username);
+  if (button.dataset.action === 'cancel-refresh') {
+    try{const {account}=await api(`/api/accounts/${encodeURIComponent(username)}/refresh/cancel`,{method:'POST',body:'{}'});upsert(account);render();scheduleAccountsPoll();}
+    catch(error){toast(error.message,true);}return;
+  }
   if (button.dataset.action === 'detail') return void openDetail(username);
   if (button.dataset.action === 'videos') return void openVideos(username);
   if (button.dataset.action === 'delete' && confirm(`Xóa @${username} cùng ghi chú và lịch sử khỏi danh sách?`)) {
     try {
       await api(`/api/accounts/${encodeURIComponent(username)}`, { method: 'DELETE', body: '{}' });
-      state.accounts = state.accounts.filter(a => a.username !== username); render(); toast('Đã xóa tài khoản khỏi danh sách.');
+      accountLoadToken++;state.accounts = state.accounts.filter(a => a.username !== username); render();scheduleAccountsPoll();toast('Đã xóa tài khoản khỏi danh sách.');
     } catch (error) { toast(error.message, true); }
   }
 });
@@ -150,5 +178,5 @@ $('#edit-form').addEventListener('submit', async event => {
   finally { $('#save-button').disabled = false; }
 });
 try {
-  const { accounts } = await api('/api/accounts'); state.accounts = accounts; render();
+  await loadAccounts();
 } catch (error) { $('#load-error').hidden = false; $('#load-error').textContent = `Không tải được danh sách: ${error.message} Hãy tải lại trang.`; }

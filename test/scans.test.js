@@ -115,10 +115,10 @@ test('scan does not count retained old metrics as newly collected metrics',async
  finally{scans.close();store.close();}
 });
 test('HTTP scan starts in background, discovers without pasted links and validates delay settings',async()=>{
- const store=createStore(':memory:');const{server,scans}=createApp({store,videoDiscoverer:async()=>({links:[url],videos:[video],source:'browser',limited:false}),videoFetcher:async()=>video});
+ const store=createStore(':memory:');const{server,scans,profiles}=createApp({store,profileFetcher:async()=>({displayName:'Fixture',followers:1,videos:1}),videoDiscoverer:async()=>({links:[url],videos:[video],source:'browser',limited:false}),videoFetcher:async()=>video});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const base=`http://127.0.0.1:${server.address().port}`;
  const post=(path,body)=>fetch(base+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
- try{let response=await post('/api/accounts',{links:['@'+username],scanVideos:true});assert.equal(response.status,201);assert.equal((await response.json()).scansStarted.length,1);await scans.done(username);
+ try{let response=await post('/api/accounts',{links:['@'+username],scanVideos:true});assert.equal(response.status,201);assert.equal((await response.json()).scansQueued.length,1);await profiles.done(username);await scans.done(username);
   response=await fetch(base+`/api/accounts/${username}/videos`);const data=await response.json();assert.equal(data.videos[0].views,1000);assert.equal(data.scan.status,'completed');
   assert.equal((await post(`/api/accounts/${username}/videos/scan`,{delaySeconds:1})).status,400);
  }finally{await new Promise(resolve=>server.close(resolve));store.close();}
