@@ -87,12 +87,15 @@ export async function openVideos(account,toast) {
   $('#video-dialog').dataset.channelTotal=account.videos??'';$('#video-channel-name').textContent=`${account.displayName||account.username} · @${account.username}`;
   $('#video-links').placeholder=`https://www.tiktok.com/@${account.username}/video/ID`;
   $('#video-period').value='0';$('#video-sort').value='views';$('#video-summary').innerHTML='';$('#video-rows').innerHTML='';$('#video-chart').innerHTML='';$('#video-warning').hidden=true;$('#video-coverage').textContent='Đang tải dữ liệu…';
-  const savedDelay=localStorage.getItem('tiktok-scan-delay');$('#scan-delay').value=['5','10','15','30','60'].includes(savedDelay)?savedDelay:'15';
-  $('#verify-details').checked=localStorage.getItem('tiktok-verify-details')!=='false';
+  const fast=localStorage.getItem('tiktok-fast-mode')!=='false';
+  const savedDelay=localStorage.getItem('tiktok-scan-delay');$('#scan-delay').value=['5','10','15','30','60'].includes(savedDelay)?savedDelay:fast?'5':'15';
+  $('#scan-limit').value=fast?'20':'50';
+  $('#verify-details').checked=fast?false:localStorage.getItem('tiktok-verify-details')!=='false';
   if(!$('#video-dialog').open)$('#video-dialog').showModal();
   try{await load(account.username);}catch(error){$('#video-warning').hidden=false;$('#video-warning').textContent=error.message;}
 }
 $('#close-videos').addEventListener('click',()=>$('#video-dialog').close());
+$('#video-open-browser').addEventListener('click',async()=>{try{await api('/api/browser/captcha/focus',{method:'POST',body:'{}'});}catch(error){notify(error.message,true);}});
 $('#video-dialog').addEventListener('close',()=>{state.username=null;state.loadToken++;clearTimeout(pollTimer);});
 $('#video-period').addEventListener('change',()=>void load().catch(error=>notify(error.message,true)));
 $('#video-sort').addEventListener('change',render);
@@ -101,7 +104,7 @@ $('#verify-details').addEventListener('change',()=>localStorage.setItem('tiktok-
 $('#refresh-videos').addEventListener('click',()=>void refreshMany(state.username,state.videos.map(v=>v.id)));
 $('#discover-videos').addEventListener('click',async()=>{
   const username=state.username;state.discovering=true;render();
-  try{await api(`${path(username)}/scan`,{method:'POST',body:JSON.stringify({delaySeconds:Number($('#scan-delay').value),limit:Number($('#scan-limit').value),verifyDetails:$('#verify-details').checked})});if(state.username!==username)return;await load(username);}
+  try{await api(`${path(username)}/scan`,{method:'POST',body:JSON.stringify({delaySeconds:Number($('#scan-delay').value),limit:Number($('#scan-limit').value),verifyDetails:$('#verify-details').checked,listOnly:!$('#verify-details').checked,singlePage:!$('#verify-details').checked})});if(state.username!==username)return;await load(username);}
   catch(error){notify(error.message,true);}finally{state.discovering=false;if(state.username)render();}
 });
 $('#stop-scan').addEventListener('click',async()=>{try{await api(`${path(state.username)}/scan/cancel`,{method:'POST',body:'{}'});await load();}catch(error){notify(error.message,true);}});

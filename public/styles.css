@@ -36,6 +36,8 @@
 .video-source.manual{background:#fff5df;color:#ad864a}
 .video-inline-error{display:block;font-size:9px;color:#ba914f;margin-top:7px}
 .sync-message{display:block;max-width:270px;white-space:normal;overflow-wrap:anywhere;font-size:10px;line-height:1.6;margin:5px 0;color:#8b6470}
+.captcha-settings{margin:12px 0;padding:12px;border:1px solid #e7e3f1;border-radius:8px}.captcha-settings summary{cursor:pointer;font-size:12px;color:#7360aa}.captcha-settings select{margin-left:8px}
+.captcha-settings .row-actions{flex-wrap:wrap}.captcha-settings .button{max-width:100%;white-space:normal}
 .video-empty{color:#9398a9;text-align:center;font-size:12px;padding:20px;line-height:1.8}
 .video-detail-dialog{width:720px}
 .video-detail-link{display:block;color:var(--purple);font-size:15px;line-height:1.7;margin-bottom:14px;overflow-wrap:anywhere}

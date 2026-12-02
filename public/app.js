@@ -1,6 +1,6 @@
 import { openVideos as openVideoPanel } from './videos.js';
 const $ = selector => document.querySelector(selector);
-const state = { accounts: [], syncing: new Set(), detail: null, refreshingAll: false };
+const state = { accounts: [], syncing: new Set(), detail: null, refreshingAll: false, captcha:null };
 const statuses = { active: 'Đang hoạt động', paused: 'Tạm dừng', review: 'Cần xem lại' };
 const number = value => value == null ? '—' : new Intl.NumberFormat('vi-VN').format(value);
 const compact = value => value == null ? '—' : new Intl.NumberFormat('vi-VN', { notation: 'compact', maximumFractionDigits: 1 }).format(value);
@@ -11,14 +11,14 @@ let accountsTimer,accountLoadToken=0;
 const activeProfile=account=>['queued','running'].includes(account.profileSync?.status);
 function scheduleAccountsPoll(){
   clearTimeout(accountsTimer);
-  if(state.syncing.size||state.accounts.some(activeProfile))accountsTimer=setTimeout(()=>void loadAccounts().catch(error=>toast(error.message,true)),1500);
+  if(state.syncing.size||state.accounts.some(account=>activeProfile(account)||['queued','running'].includes(account.videoScan?.status)))accountsTimer=setTimeout(()=>void loadAccounts().catch(error=>toast(error.message,true)),1500);
 }
 async function loadAccounts(){
   const token=++accountLoadToken;
   try{
-    const {accounts}=await api('/api/accounts');if(token!==accountLoadToken)return;
+    const {accounts,captcha}=await api('/api/accounts');if(token!==accountLoadToken)return;
     const previous=new Map(state.accounts.map(account=>[account.username,account]));
-    state.accounts=accounts;render();
+    state.accounts=accounts;state.captcha=captcha;render();
     const failed=accounts.filter(account=>!state.syncing.has(account.username)&&activeProfile(previous.get(account.username)||{})&&account.profileSync?.status==='failed');
     if(failed.length)toast(`@${failed[0].username}: ${failed[0].syncError}`,true);
   }finally{scheduleAccountsPoll();}
@@ -51,6 +51,10 @@ function visibleAccounts() {
 }
 function render() {
   const accounts = state.accounts;
+  $('#captcha-status').textContent=state.captcha?.message||'Chưa cấu hình dịch vụ tự giải CAPTCHA.';
+  $('#captcha-mode').value=state.captcha?.mode||'manual';
+  $('#captcha-alert').hidden=!state.captcha?.verification;
+  $('#captcha-alert').textContent=state.captcha?.verification?`@${state.captcha.verification.username} đang chờ CAPTCHA trong trình duyệt quét. Mở tab TikTok để xác minh; tác vụ tiếp tục khi hộp xác minh biến mất.`:'';
   $('#total-accounts').textContent = accounts.length; $('#nav-count').textContent = accounts.length;
   $('#active-count').textContent = `${accounts.filter(a => a.status === 'active').length} đang hoạt động`;
   for (const [key, target] of [['followers', 'followers'], ['likes', 'likes']]) {
@@ -77,7 +81,7 @@ function render() {
   $('#account-rows').innerHTML = visible.map(account => {
     const busy = state.syncing.has(account.username)||activeProfile(account);
     const progress=account.profileSync;
-    const sync = busy ? progress?.phase==='verification'?'Chờ xác minh TikTok':progress?.status==='queued'?'Đang xếp hàng…':'Đang lấy dữ liệu…' : account.syncError ? 'Chưa lấy được dữ liệu' : account.lastSuccessAt ? 'Đã đồng bộ' : 'Chưa lấy dữ liệu';
+    const sync = busy ? progress?.phase==='verification'?'Chờ xác minh TikTok':progress?.status==='queued'?'Đang xếp hàng…':'Đang lấy dữ liệu…' : account.syncError ? 'Chưa lấy được dữ liệu' : progress?.cached?'Dữ liệu còn mới · dùng lại':account.lastSuccessAt ? 'Đã đồng bộ' : 'Chưa lấy dữ liệu';
     const reason=busy?progress?.message:account.syncError;
     const remaining=busy&&progress?.nextAt?Math.max(0,Math.ceil((progress.nextAt-Date.now())/1000)):0;
     return `<tr><td><div class="profile-cell">${avatar(account)}<div><button class="profile-link" data-action="detail" data-user="${escape(account.username)}">${escape(account.displayName || account.username)}${account.verified ? '<span class="verified" title="Đã xác minh">✓</span>' : ''}</button><div class="username">@${escape(account.username)}</div></div></div></td><td class="num" title="${number(account.followers)}">${compact(account.followers)}</td><td class="num" title="${number(account.likes)}">${compact(account.likes)}</td><td class="num"><button class="video-entry" data-action="videos" data-user="${escape(account.username)}" aria-label="Hiệu suất video @${escape(account.username)}">${number(account.videos)} <span>Phân tích ↗</span></button></td><td><div class="group">${escape(account.group || 'Chưa phân nhóm')}</div><span class="status ${account.status}">${statuses[account.status]}</span></td><td><div class="sync-status ${account.syncError ? 'sync-error' : ''}" title="${escape(account.syncError || '')}">${sync}${reason?`<span class="sync-message">${escape(reason)}${remaining?` Còn ${remaining} giây.`:''}</span>`:''}<span class="sync-time">${account.lastSuccessAt ? escape(date(account.lastSuccessAt)) : '—'}</span></div></td><td><div class="row-actions">${activeProfile(account)?`<button class="icon-button" data-action="cancel-refresh" data-user="${escape(account.username)}" aria-label="Dừng cập nhật @${escape(account.username)}">■</button>`:''}<button class="icon-button" data-action="refresh" data-user="${escape(account.username)}" aria-label="Cập nhật @${escape(account.username)}" ${busy ? 'disabled' : ''}>↻</button><button class="icon-button" data-action="detail" data-user="${escape(account.username)}" aria-label="Chi tiết @${escape(account.username)}">⋯</button><button class="icon-button danger" data-action="delete" data-user="${escape(account.username)}" aria-label="Xóa @${escape(account.username)}">×</button></div></td></tr>`;
@@ -86,11 +90,11 @@ function render() {
     const replacement = document.createElement('span'); replacement.className = 'avatar'; replacement.textContent = '♪'; img.replaceWith(replacement);
   }, { once: true }));
 }
-async function refreshAccount(username, notify = true) {
+async function refreshAccount(username, notify = true, force=true) {
   if (state.syncing.has(username)||activeProfile(state.accounts.find(account=>account.username===username)||{})) return false;
   state.syncing.add(username); render();scheduleAccountsPoll();
   try {
-    const { account } = await api(`/api/accounts/${encodeURIComponent(username)}/refresh`, { method: 'POST', body: '{}' });
+    const { account } = await api(`/api/accounts/${encodeURIComponent(username)}/refresh`, { method: 'POST', body: JSON.stringify({fastMode:$('#fast-mode').checked,force}) });
     upsert(account);
     if (notify) toast(account.syncError ? `@${username}: ${account.syncError}` : `Đã cập nhật @${username}`, Boolean(account.syncError));
     return !account.syncError;
@@ -102,7 +106,7 @@ async function refreshMany(usernames) {
   state.refreshingAll = true; render();
   let success = 0;
   for (const username of usernames) {
-    if (state.accounts.some(a => a.username === username) && await refreshAccount(username, false)) success++;
+    if (state.accounts.some(a => a.username === username) && await refreshAccount(username, false, false)) success++;
     const code=state.accounts.find(account=>account.username===username)?.syncCode;
     if(['RATE_LIMITED','BROWSER_VERIFICATION_REQUIRED','BROWSER_TLS_ERROR','BROWSER_NETWORK_ERROR','PROFILE_CANCELLED'].includes(code))break;
   }
@@ -113,7 +117,7 @@ $('#add-form').addEventListener('submit', async event => {
   event.preventDefault(); const links = $('#links').value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   $('#add-button').disabled = true;
   try {
-    const { results,refreshesStarted,scansQueued } = await api('/api/accounts', { method: 'POST', body: JSON.stringify({ links,refreshProfiles:true,scanVideos:$('#auto-scan').checked }) });
+    const { results,refreshesStarted,scansQueued } = await api('/api/accounts', { method: 'POST', body: JSON.stringify({ links,refreshProfiles:true,scanVideos:$('#auto-scan').checked,fastMode:$('#fast-mode').checked }) });
     results.forEach(({ account }) => upsert(account)); $('#links').value = ''; render();
     toast(`Đã lưu ${results.length} tài khoản. Đang lấy hồ sơ${scansQueued?.length?' trước khi quét video':''}; tiến độ hiện trong bảng bên dưới.`);
     const usernames = results.map(r => r.account.username);
@@ -123,6 +127,10 @@ $('#add-form').addEventListener('submit', async event => {
   finally { $('#add-button').disabled = false; }
 });
 for (const id of ['search', 'group-filter', 'status-filter', 'sort']) $(`#${id}`).addEventListener(id === 'search' ? 'input' : 'change', render);
+$('#fast-mode').checked=localStorage.getItem('tiktok-fast-mode')!=='false';
+$('#fast-mode').addEventListener('change',()=>localStorage.setItem('tiktok-fast-mode',String($('#fast-mode').checked)));
+$('#captcha-mode').addEventListener('change',async()=>{try{const result=await api('/api/browser/captcha/mode',{method:'POST',body:JSON.stringify({mode:$('#captcha-mode').value})});state.captcha=result.captcha;render();toast('Đã lưu cách xử lý CAPTCHA. Chế độ tiện ích cần cài dịch vụ hỗ trợ TikTok trước.');}catch(error){toast(error.message,true);render();}});
+for(const [id,action] of [['captcha-focus','focus'],['captcha-extensions','settings']])$("#"+id).addEventListener('click',async()=>{try{await api('/api/browser/captcha/'+action,{method:'POST',body:'{}'});}catch(error){toast(error.message,true);}});
 $('#refresh-all').addEventListener('click', () => void refreshMany(state.accounts.map(a => a.username)));
 $('#empty-add').addEventListener('click', () => $('#links').focus());
 $('#account-rows').addEventListener('click', async event => {
