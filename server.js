@@ -46,7 +46,7 @@ async function jsonBody(request) {
 
 export function createApp({ store = createStore(process.env.DATA_FILE || join(root, 'data/accounts.sqlite')), profileFetcher = fetchProfile,
   videoFetcher = fetchVideo, videoDiscoverer = discoverChannelVideos, browserScanner } = {}) {
-  const browser=browserScanner||createBrowserScanner({dataDir:join(root,'data/browser-profile'),settingsPath:join(root,'data/browser-settings.json')});
+  const browser=browserScanner||createBrowserScanner({dataDir:join(root,'data/browser-profile'),settingsPath:join(root,'data/browser-settings.json'),credentialsPath:join(root,'data/captcha-secret.json')});
   const defaultProviders=videoFetcher===fetchVideo&&videoDiscoverer===discoverChannelVideos;
   const useBrowser=defaultProviders&&process.env.TIKTOK_SCAN_MODE!=='http';
   const discover=(username,options)=>useBrowser?browser.discover(username,options):videoDiscoverer(username,videoDiscoverer===discoverChannelVideos?options?.fetcher:options);
@@ -177,7 +177,8 @@ export function createApp({ store = createStore(process.env.DATA_FILE || join(ro
       if (request.method === 'GET' && path === '/api/accounts') return send(200, { accounts: store.list().map(annotatedAccount),captcha:browser.captchaStatus?.()||null });
       if(request.method==='POST'&&path.startsWith('/api/browser/captcha/')){
         const body=await jsonBody(request);const action=path.slice('/api/browser/captcha/'.length);
-        const handler=action==='mode'?()=>browser.setCaptchaMode?.(body.mode):action==='focus'?()=>browser.focus?.():action==='settings'?()=>browser.openCaptchaSettings?.():null;
+        if(action==='test'){const result=await browser.testCaptcha?.();return send(200,{result,captcha:browser.captchaStatus?.()});}
+        const handler=action==='mode'?()=>browser.setCaptchaMode?.(body.mode):action==='key'?()=>browser.saveCaptchaKey?.(body.apiKey):action==='clear-key'?()=>browser.clearCaptchaKey?.():action==='focus'?()=>browser.focus?.():action==='settings'?()=>browser.openCaptchaSettings?.():null;
         if(!handler)return send(404,{error:'Thao tác trình duyệt không tồn tại.'});
         return send(200,{captcha:await handler()});
       }

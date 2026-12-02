@@ -79,7 +79,7 @@ async function refreshOne(username,id) {
 }
 async function refreshMany(username,ids) {
   if(state.batch)return;state.batch=true;render();let success=0;
-  try {for(const id of ids){if(await refreshOne(username,id))success++;if(stopCodes.has(state.lastRefreshCode))break;}await load(username);notify(`Lấy được chỉ số ${success}/${ids.length} video. ${success<ids.length?'Đã giữ số liệu cũ của video chưa cập nhật; xem lỗi trong bảng.':''}`,success<ids.length);}
+  try {for(const id of ids){if(await refreshOne(username,id))success++;if(stopCodes.has(state.lastRefreshCode)||String(state.lastRefreshCode||'').startsWith('CAPTCHA_'))break;}await load(username);notify(`Lấy được chỉ số ${success}/${ids.length} video. ${success<ids.length?'Đã giữ số liệu cũ của video chưa cập nhật; xem lỗi trong bảng.':''}`,success<ids.length);}
   catch(error){notify(error.message,true);}finally{state.batch=false;if(state.username)render();}
 }
 export async function openVideos(account,toast) {
